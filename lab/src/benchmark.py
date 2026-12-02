@@ -257,6 +257,41 @@ def run_confidence_sweep(config) -> None:
             print("| " + " | ".join(str(c) for c in r) + " |")
 
 
+# --------------------------------------------------------------------------- B2: decay sweep
+DECAY_SWEEP = (0, 50, 20, 10, 5)  # 0 = tắt decay
+
+
+def run_decay_sweep(config) -> None:
+    """B2: chạy Advanced với nhiều TTL (số lượt), in recall / số fact bị decay / memory growth."""
+
+    suites = [
+        ("Standard", load_conversations(config.data_dir / "conversations.json")),
+        ("Long-Context Stress", load_conversations(config.data_dir / "advanced_long_context.json")),
+    ]
+    headers = ["Suite", "TTL (turns)", "Cross-session recall", "Decayed facts", "Memory growth (bytes)"]
+    table = []
+    for suite_name, convs in suites:
+        for ttl in DECAY_SWEEP:
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg = dataclasses.replace(config, state_dir=Path(tmp))
+                agent = AdvancedAgent(cfg, force_offline=True)
+                agent.decay_turns = ttl
+                row = run_agent_benchmark("Advanced", agent, convs, cfg)
+                table.append([suite_name, "off" if ttl == 0 else str(ttl), f"{row.recall_score:.3f}",
+                              agent.decayed_fact_count, row.memory_growth_bytes])
+    print("## B2 memory decay sweep (Advanced)")
+    print()
+    try:
+        from tabulate import tabulate
+
+        print(tabulate(table, headers=headers, tablefmt="github", disable_numparse=True))
+    except ImportError:
+        print("| " + " | ".join(headers) + " |")
+        print("|" + "|".join("---" for _ in headers) + "|")
+        for r in table:
+            print("| " + " | ".join(str(c) for c in r) + " |")
+
+
 def main() -> None:
     """TODO CP4: run both benchmark suites.
 
@@ -280,12 +315,17 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--confidence-sweep", action="store_true",
                         help="B1: quét ngưỡng tin cậy cho Advanced (không ảnh hưởng output mặc định)")
+    parser.add_argument("--decay-sweep", action="store_true",
+                        help="B2: quét TTL memory decay cho Advanced (không ảnh hưởng output mặc định)")
     args = parser.parse_args()
 
     config = load_config(Path(__file__).resolve().parents[2])
 
     if args.confidence_sweep:
         run_confidence_sweep(config)
+        return
+    if args.decay_sweep:
+        run_decay_sweep(config)
         return
 
     suites = [

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +13,7 @@ from memory_store import (
     extract_profile_updates_scored,
     is_question,
 )
+from vi_text import normalize_text
 from model_provider import build_chat_model
 
 # Dùng chung system prompt với Baseline để cột Prompt tokens so sánh công bằng.
@@ -49,6 +51,12 @@ class AdvancedAgent:
         self.confidence_threshold: float = float(getattr(self.config, "confidence_threshold", 0.7))
         self.compact_memory.min_confidence = self.confidence_threshold  # summary dùng cùng ngưỡng
         self.skipped_fact_count = 0
+        # B2: memory decay theo số lượt (đồng hồ logic). Mặc định TẮT (0) -> hành vi y như cũ.
+        # Không sửa config.py (file khoá): đọc từ env MEMORY_DECAY_TURNS hoặc gán thuộc tính sau khi tạo.
+        self.decay_turns: int = int(os.environ.get("MEMORY_DECAY_TURNS", "0") or 0)
+        self.decay_max_boost: int = 3
+        self.decay_protected: frozenset[str] = frozenset({"name"})
+        self.decayed_fact_count = 0
 
         # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
         # if not force_offline and self.config.live_mode:
@@ -59,8 +67,11 @@ class AdvancedAgent:
     def _persist_facts(self, user_id: str, message: str) -> dict[str, str]:
         """B1: ghi fact đạt ngưỡng tin cậy xuống User.md; trả về các fact bị bỏ qua."""
         accepted = extract_profile_updates_scored(message, min_score=self.confidence_threshold)
+        before = self.profile_store.facts(user_id) if self.decay_turns > 0 else {}
         for k, (v, _score) in accepted.items():
             self.profile_store.upsert_fact(user_id, k, v)
+        if self.decay_turns > 0:
+            self._decay_step(user_id, {k: v for k, (v, _s) in accepted.items()}, before)
         skipped = {
             k: f"{v} ({score:.2f})"
             for k, (v, score) in extract_profile_updates_scored(message).items()
@@ -68,6 +79,25 @@ class AdvancedAgent:
         }
         self.skipped_fact_count += len(skipped)
         return skipped
+
+    def _decay_step(self, user_id: str, accepted: dict[str, str], before: dict[str, str]) -> list[str]:
+        """B2: tăng đồng hồ logic, cập nhật metadata fact vừa nhắc, rồi xoá fact hết hạn.
+
+        Gọi TRƯỚC khi đo prompt và trả lời -> fact đã decay không còn trong prompt/câu trả lời.
+        """
+        meta = self.profile_store.read_meta(user_id)
+        turn = int(meta.get("turn", 0)) + 1
+        meta["turn"] = turn
+        for k, v in accepted.items():
+            old = before.get(k)
+            same = old is not None and normalize_text(v).casefold() in normalize_text(old).casefold()
+            self.profile_store.touch_fact(meta, k, turn, same)
+        expired = self.profile_store.apply_decay(
+            user_id, meta, turn, self.decay_turns, self.decay_protected, self.decay_max_boost
+        )
+        self.profile_store.write_meta(user_id, meta)
+        self.decayed_fact_count += len(expired)
+        return expired
 
     def _memory_key(self, user_id: str, thread_id: str) -> str:
         """Tách thread giữa các user: cùng thread_id nhưng khác user không trộn lịch sử."""

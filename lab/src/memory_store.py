@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -140,6 +141,72 @@ class UserProfileStore:
         else:
             lines.append(f"- {key}: {value}")
         self.write_text(user_id, "\n".join(lines) + "\n")
+
+    def remove_fact(self, user_id: str, key: str) -> bool:
+        """Xoá dòng `- key: ...` khỏi User.md (dùng cho B2 decay). Trả về đã xoá hay chưa."""
+        lines = self.read_text(user_id).splitlines()
+        kept = [ln for ln in lines if not ((m := _FACT_LINE.match(ln)) and m.group(1) == key)]
+        if len(kept) == len(lines):
+            return False
+        self.write_text(user_id, "\n".join(kept) + "\n")
+        return True
+
+    # ---- B2: metadata decay, lưu ở file đi kèm để KHÔNG đổi định dạng User.md
+    def meta_path_for(self, user_id: str) -> Path:
+        return self.path_for(user_id).with_name("User.meta.json")
+
+    def read_meta(self, user_id: str) -> dict:
+        path = self.meta_path_for(user_id)
+        if not path.exists():
+            return {"turn": 0, "facts": {}}
+        return json.loads(path.read_bytes().decode("utf-8"))
+
+    def write_meta(self, user_id: str, meta: dict) -> Path:
+        path = self.meta_path_for(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # sort_keys -> nội dung file xác định
+        path.write_bytes(json.dumps(meta, ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8"))
+        return path
+
+    @staticmethod
+    def touch_fact(meta: dict, key: str, turn: int, same_value: bool) -> None:
+        """Nhắc lại cùng giá trị -> củng cố (hits += 1); giá trị mới (đính chính) -> hits = 1."""
+        entry = meta.setdefault("facts", {}).get(key)
+        if entry is not None and same_value:
+            entry["last_seen"] = turn
+            entry["hits"] = int(entry.get("hits", 1)) + 1
+        else:
+            meta["facts"][key] = {"last_seen": turn, "hits": 1}
+
+    def apply_decay(
+        self,
+        user_id: str,
+        meta: dict,
+        turn: int,
+        decay_turns: int,
+        protected: frozenset[str] = frozenset({"name"}),
+        max_boost: int = 3,
+    ) -> list[str]:
+        """B2: xoá fact hết hạn. age = turn - last_seen; ttl = decay_turns * min(hits, max_boost).
+
+        Fact hết hạn khi age > ttl và không thuộc nhóm bảo vệ. Chọn XOÁ dòng (không archive):
+        đơn giản, memory growth giảm; đổi lại không khôi phục được.
+        """
+
+        if decay_turns <= 0:
+            return []
+        expired: list[str] = []
+        for key, entry in sorted(meta.get("facts", {}).items()):
+            if key in protected:
+                continue
+            age = turn - int(entry["last_seen"])
+            ttl = decay_turns * min(int(entry.get("hits", 1)), max_boost)
+            if age > ttl:
+                expired.append(key)
+        for key in expired:
+            self.remove_fact(user_id, key)
+            del meta["facts"][key]
+        return expired
 
 
 # --------------------------------------------------------------------------- extraction
