@@ -1,0 +1,14 @@
+## B2 memory decay sweep (Advanced)
+
+| Suite               | TTL (turns)   | Cross-session recall   | Decayed facts   | Memory growth (bytes)   |
+|---------------------|---------------|------------------------|-----------------|-------------------------|
+| Standard            | off           | 1.000                  | 0               | 487                     |
+| Standard            | 50            | 0.821                  | 5               | 125                     |
+| Standard            | 20            | 0.821                  | 12              | 97                      |
+| Standard            | 10            | 0.714                  | 16              | 31                      |
+| Standard            | 5             | 0.286                  | 19              | 31                      |
+| Long-Context Stress | off           | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 50            | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 20            | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 10            | 1.000                  | 1               | 500                     |
+| Long-Context Stress | 5             | 1.000                  | 4               | 500                     |

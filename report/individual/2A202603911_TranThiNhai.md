@@ -4,7 +4,7 @@
 
 - Họ và tên: Trần Thị Nhài
 - MSSV: 2A202603911
-- Link repo và commit code đã chạy: https://github.com/chanhochust/K5-L3B-Track3-Day18-TranThiNhai-2A202603911-MemorySystems4Agent — commit `326897f` (bản có bonus B1; bản chỉ phần bắt buộc: `52f8aa7`)
+- Link repo và commit code đã chạy: https://github.com/chanhochust/K5-L3B-Track3-Day18-TranThiNhai-2A202603911-MemorySystems4Agent — commit `80f0c26` (bản có bonus B1 + B2; chỉ B1: `326897f`; chỉ phần bắt buộc: `52f8aa7`)
 - Môi trường: Python 3.13.2 (venv `.venv`), Windows 11 Home, chế độ offline (`LAB_FORCE_OFFLINE=1`, không API key).
 - Cài đặt và chạy (từ root repo):
 
@@ -17,9 +17,10 @@ python lab/tools/test_lab.py lab/tests/autograder -q 2>&1 | Tee-Object lab/resul
 python lab/tools/test_lab.py lab/tests/student -q 2>&1 | Tee-Object lab/results/pytest-student.txt
 python lab/src/benchmark.py 2>&1 | Tee-Object lab/results/benchmark.txt
 python lab/src/benchmark.py --confidence-sweep 2>&1 | Tee-Object lab/results/bonus-b1.txt
+python lab/src/benchmark.py --decay-sweep 2>&1 | Tee-Object lab/results/bonus-b2.txt
 ```
 
-Kết quả: `check_frozen` OK 39/39; autograder 27 passed; test cá nhân 10 passed (4 test bắt buộc + 6 test bonus B1); toàn bộ `python lab/tools/test_lab.py -q` 57 passed; mọi lệnh thoát mã 0. Bảng benchmark mặc định không đổi so với bản chỉ có phần bắt buộc.
+Kết quả: `check_frozen` OK 39/39; autograder 27 passed; test cá nhân 17 passed (4 test bắt buộc + 6 test bonus B1 + 7 test bonus B2); toàn bộ `python lab/tools/test_lab.py -q` 64 passed; mọi lệnh thoát mã 0. Bảng benchmark mặc định không đổi so với bản chỉ có phần bắt buộc.
 
 ## Thiết kế CP1–CP3
 
@@ -164,7 +165,7 @@ Advanced tăng 487 byte (Standard) và 544 byte (Stress); Baseline 0 vì không 
 | `test_cross_session_recall` | Instance mới vẫn nhớ; Baseline nhớ trong thread nhưng quên ở thread mới; đính chính và nhiễu (công tác, câu đùa); đính chính đảo thứ tự (nơi cũ đứng sau nơi mới); không chép lại câu hỏi | Quốc Bảo, Cần Thơ → Đà Lạt, data engineer |
 | `test_compact_reduces_prompt_load_on_long_thread` | Prompt Advanced < 70% Baseline; agent tokens cùng cỡ; vẫn nhớ fact ở message đầu sau compact | Hải Đăng, Quy Nhơn |
 
-Log: [`lab/results/pytest-core.txt`](../../lab/results/pytest-core.txt) (27 passed), [`lab/results/pytest-student.txt`](../../lab/results/pytest-student.txt) (10 passed: 4 test bắt buộc ở trên + 6 test bonus B1 trong `test_bonus.py`).
+Log: [`lab/results/pytest-core.txt`](../../lab/results/pytest-core.txt) (27 passed), [`lab/results/pytest-student.txt`](../../lab/results/pytest-student.txt) (17 passed: 4 test bắt buộc ở trên + 6 test bonus B1 trong `test_bonus.py` + 7 test bonus B2 trong `test_bonus2.py`).
 
 **Bằng chứng test bắt được lỗi (kiểm thử đột biến, chạy cùng Claude trên bản sao code):**
 
@@ -221,16 +222,50 @@ Hoàn tác mỗi đột biến thì cả 4 test pass lại.
 
 Giới hạn: điểm tin cậy là heuristic từ khóa, các con số do mình tự đặt, không phải xác suất thật của model. User nói giảm nhẹ một fact thật ("Chắc là mình đang sống ở Huế." → điểm 0.4) sẽ bị bỏ. Ngược lại, câu do dự không dùng từ khóa trong danh sách vẫn lọt qua và ghi đè hồ sơ.
 
+### B2 — Memory decay có kiểm soát
+
+**Thiết kế:**
+- **Đồng hồ logic theo lượt**, không dùng giờ thật: mỗi user có bộ đếm `turn`, tăng 1 sau mỗi tin nhắn user gửi tới Advanced, nên kết quả xác định và lặp lại được.
+- **Metadata ở file đi kèm** `User.meta.json` (`read_meta`, `write_meta`, `touch_fact`, `apply_decay` trong `UserProfileStore`), ghi với `sort_keys` để nội dung xác định; định dạng `User.md` (`- key: value`) giữ nguyên. Mỗi fact có `last_seen` (lượt nhắc gần nhất) và `hits` (số lần nhắc). Nhắc lại cùng giá trị → `last_seen = turn`, `hits += 1` (củng cố); giá trị mới (đính chính) → `hits = 1`.
+- **Luật decay:** `age = turn − last_seen`, `ttl = decay_turns × min(hits, 3)`; fact hết hạn khi `age > ttl` và không thuộc nhóm bảo vệ `{name}`. Fact hết hạn bị **xóa dòng** khỏi `User.md` (không archive): đơn giản, hồ sơ nhỏ lại, đổi lại không khôi phục được.
+- Decay chạy trong `_persist_facts`, **trước** khi đo prompt và trả lời, nên fact đã hết hạn không còn trong prompt hay câu trả lời. **Mặc định tắt** (`decay_turns = 0`, bật qua env `MEMORY_DECAY_TURNS` hoặc gán thuộc tính `agent.decay_turns`; không sửa `config.py` vì là file khóa). Khi tắt, không ghi file meta và hành vi y như trước.
+
+**Kiểm chứng (`lab/tests/student/test_bonus2.py`, 7 test, dữ liệu ngoài dataset):** ranh giới TTL (TTL 5: còn ở tuổi 5, mất ở tuổi 6); tần suất (cùng tuổi 8: fact nhắc 3 lần còn, fact nhắc 1 lần mất); củng cố làm mới `last_seen`; đính chính reset `hits`; `name` không bao giờ mất và instance mới vẫn trả lời được; tắt decay thì câu trả lời, `User.md` và prompt giống hệt bản không decay; **ghi lại rủi ro**: "Mình nuôi một bé corgi" bị quên sau 15 lượt nói chuyện khác dù user chưa bao giờ nói đã hết nuôi. Kiểm thử đột biến: so sánh sai biên `>=`, bỏ hệ số tần suất, bỏ nhóm bảo vệ, không củng cố, decay không chạy, đính chính không reset `hits` — cả 6 lỗi đều làm ít nhất một test B2 fail.
+
+**Quét TTL** — `python lab/src/benchmark.py --decay-sweep`, log [`lab/results/bonus-b2.txt`](../../lab/results/bonus-b2.txt):
+
+| Suite               | TTL (turns)   | Cross-session recall   | Decayed facts   | Memory growth (bytes)   |
+|---------------------|---------------|------------------------|-----------------|-------------------------|
+| Standard            | off           | 1.000                  | 0               | 487                     |
+| Standard            | 50            | 0.821                  | 5               | 125                     |
+| Standard            | 20            | 0.821                  | 12              | 97                      |
+| Standard            | 10            | 0.714                  | 16              | 31                      |
+| Standard            | 5             | 0.286                  | 19              | 31                      |
+| Long-Context Stress | off           | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 50            | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 20            | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 10            | 1.000                  | 1               | 500                     |
+| Long-Context Stress | 5             | 1.000                  | 4               | 500                     |
+
+Dữ kiện bổ sung:
+- Ở TTL 50, các câu recall bị mất điểm đều là fact **vẫn còn đúng** nhưng được dạy từ sớm: conv-08 mất "cà phê sữa đá", "mì Quảng", "corgi"; conv-10 mất "cà phê sữa đá", "ngắn gọn", "mì Quảng", "corgi". Câu "Mình vẫn uống cà phê sữa đá như cũ" ở conv-08 không được extraction nhận là fact đồ uống, nên không củng cố được.
+- Stress chỉ có 19 lượt (16 lượt dạy + 3 recall) nên ít fact đủ tuổi để decay; các fact được hỏi (tên, nơi ở, nghề, style) được nhắc lại gần cuối nên recall vẫn 1.000.
+- Cột Memory growth chỉ đo `User.md`, **chưa tính `User.meta.json`**: cuối Standard ở TTL 10 file meta là 80 byte (so với `User.md` 31 byte); cuối Stress ở TTL 10 là 250 byte (so với 500 byte).
+
+**Phân tích trade-off:** Decay làm hồ sơ nhỏ lại rõ rệt: memory growth ở Standard giảm từ 487 byte (tắt decay) xuống 125 byte (TTL 50) và 31 byte (TTL 10). Prompt mỗi lượt cũng giảm theo, vì `User.md` được đưa vào context. Đổi lại, recall ở Standard giảm theo TTL: **0.821** ở TTL 50 và 20, **0.714** ở TTL 10, **0.286** ở TTL 5. Các fact bị mất đều **vẫn còn đúng**: corgi, mì Quảng, cà phê sữa đá được dạy từ sớm, ít được nhắc lại, và user chưa bao giờ nói đã thay đổi. Câu "vẫn uống cà phê sữa đá như cũ" cũng không củng cố được vì extraction không nhận ra nó là fact đồ uống. Stress chỉ có 19 lượt và các fact được hỏi đều được nhắc lại gần cuối, nên recall vẫn 1.000 ở mọi TTL. Nhóm bảo vệ (`name`) và hệ số tần suất (tối đa ×3) chỉ giảm được một phần rủi ro. Chúng bảo vệ danh tính và các fact hay được nhắc, nhưng không cứu được fact ổn định mà hiếm khi được nhắc. Vì vậy mình để decay **mặc định tắt**: trên dữ liệu này, không có TTL nào vừa giảm kích thước hồ sơ vừa giữ được recall. Nếu bật thì nên dùng TTL lớn (≥ 50) và mở rộng nhóm bảo vệ cho các sở thích ổn định như pet và favorite_food.
+
+Giới hạn: tuổi của fact đo bằng số lượt chứ không phải thời gian thật, nên một user nói nhiều sẽ "già" nhanh hơn. TTL và hệ số tần suất do mình tự đặt. Decay không phân biệt được fact đã hết đúng với fact chỉ là ít được nhắc. Ngoài ra, cột Memory growth chưa tính `User.meta.json`, mà ở Stress file meta còn lớn bằng một nửa `User.md`, nên phần tiết kiệm thực tế nhỏ hơn con số trong bảng.
+
 ### Tự đánh giá
 
 - **Điểm bắt buộc (C1–C10): 100 / 100** (đã hoàn thành đủ code CP1–CP4, 27/27 core tests, 4/4 student tests, `check_frozen.py` OK, 2 lần chạy benchmark nhất quán, đầy đủ báo cáo và log).
-- **Bonus (B1–B3): 3 / 10** (B1 confidence threshold: 3 / 3 — có ca tin cậy thấp/cao, so sánh trước/sau trên cùng câu, 6 test bonus pass và bảng quét ngưỡng; không thực hiện B2 memory decay và B3 live mode).
+- **Bonus (B1–B3): 6 / 10** (B1 confidence threshold: 3 / 3 — có ca tin cậy thấp/cao, so sánh trước/sau trên cùng câu, 6 test bonus pass và bảng quét ngưỡng; B2 memory decay: 3 / 3 — decay theo lượt xác định, test thời gian/tần suất, 7 test bonus pass, bảng quét TTL và phân tích nguy cơ quên fact còn đúng; không thực hiện B3 live mode).
 
 ## AI, tài liệu tham khảo và khó khăn
 
 **Công cụ AI:** Claude Code (Anthropic), dùng trong VS Code.
 
-*Phần Claude hỗ trợ:* tóm tắt yêu cầu và hướng dẫn từng checkpoint; review code CP1–CP5; sửa một số lỗi trong `memory_store.py` (extraction, nhận diện câu hỏi, gộp fact) và thêm một ca kiểm thử vào test 3; chạy thử câu bẫy và kiểm thử đột biến; tạo log và soạn phần dữ kiện của báo cáo. Ở bonus B1: review code, sửa để phần Facts của compact summary áp cùng ngưỡng tin cậy, thêm một test bonus, chạy lại log và soạn phần dữ kiện mục B1.
+*Phần Claude hỗ trợ:* tóm tắt yêu cầu và hướng dẫn từng checkpoint; review code CP1–CP5; sửa một số lỗi trong `memory_store.py` (extraction, nhận diện câu hỏi, gộp fact) và thêm một ca kiểm thử vào test 3; chạy thử câu bẫy và kiểm thử đột biến; tạo log và soạn phần dữ kiện của báo cáo. Ở bonus B1: review code, sửa để phần Facts của compact summary áp cùng ngưỡng tin cậy, thêm một test bonus, chạy lại log và soạn phần dữ kiện mục B1. Ở bonus B2: hướng dẫn thiết kế, review code và chạy kiểm thử đột biến, chạy lại log và soạn phần dữ kiện mục B2.
 
 *Phần tôi tự làm:* viết code CP1–CP4 và 4 test cá nhân, tự viết các helper trả lời dùng chung; quyết định giữ hay bỏ từng gợi ý; chạy test sau mỗi checkpoint; viết phần thiết kế và phân tích trong báo cáo; tự commit theo từng checkpoint.
 
